@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whitelist test</title>
+</head>
+<body>
+<p id="boot-msg" style="font:18px system-ui,sans-serif;padding:16px">Starting the whitelist test…</p>
+<script>
+/* ==================================================================
+   WHITELIST TEST (build task M0, spec: design 07 section 3.4)
+   A hidden test mode. It runs instead of the game when the address is
+   index.html#wltest or index.html?wltest, and on its own page
+   whitelist-test.html. It finds out what the school filter lets through
+   (other files in the same folder, a subfolder, the index.html.d/ folder)
+   and what this computer can do, then shows one short result code.
+   Self-contained: it loads nothing from any other site.
+   Without the flag this file only defines window.SQLGWhitelistTest.
+   ================================================================== */
+(function () {
+  'use strict';
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  var TOKEN = 'wl-ok-7f3a';
+  var TIMEOUT = 8000;
+  var DATA_FILE = 'wl-test.csv';
+  // A 39-byte WebAssembly module exporting answer() that returns 42 (probe 17 and the .wasm files).
+  var WASM = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119, 101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11];
+  // gzip of 'wl-ok-7f3a: gzip works in this browser' (probe 18).
+  var GZ_B64 = 'H4sIAAAAAAACCivP0c3P1jVPM060UkivyixQKM8vyi5WyMxTKMnILFZIKsovL04tAgBPXPf3JgAAAA==';
+  var GZ_TEXT = 'wl-ok-7f3a: gzip works in this browser';
+
+  /* ---------- the URL hash grammar of 07 section 3.5 (the few lines v3.3 needs) ---------- */
+  function parseHash(h) {
+    var m = new Map();
+    h = String(h || '').replace(/^#/, '');
+    if (!h || h.length > 4000) return m;
+    h.split('&').forEach(function (item) {
+      if (!item) return;
+      var i = item.indexOf('=');
+      var k = i < 0 ? item : item.slice(0, i);
+      if (!/^[a-z0-9]+$/.test(k) || m.has(k)) return;
+      m.set(k, i < 0 ? '' : item.slice(i + 1));
+    });
+    return m;
+  }
+  function viaFlag() {
+    if (parseHash(location.hash).has('wltest')) return 'H';
+    try { if (new URLSearchParams(location.search).has('wltest')) return 'Q'; } catch (e) {}
+    return '';
+  }
+
+  /* ---------- the probes ---------- */
+  var LABELS = {
+    json: 'a data file (JSON)', mjs: 'a code module', css: 'a style sheet', png: 'a picture',
+    wasm: 'a WebAssembly file (the SQL engine is one)', worker: 'a background helper (worker)',
+  };
+  var KINDS = ['json', 'mjs', 'css', 'png', 'wasm', 'worker'];
+  var PROBES = [];
+  KINDS.forEach(function (k) { PROBES.push({ n: PROBES.length + 1, group: 'Same folder', kind: k, url: k === 'worker' ? 'wl-worker.js' : 'wl-probe.' + k, label: 'Loading ' + LABELS[k] + ' from the same folder' }); });
+  KINDS.forEach(function (k) { PROBES.push({ n: PROBES.length + 1, group: 'Subfolder wl/', kind: k, url: k === 'worker' ? 'wl/wl-worker.js' : 'wl/wl-probe.' + k, sub: true, label: 'Loading ' + LABELS[k] + ' from the subfolder wl/' }); });
+  PROBES.push({ n: 13, group: 'Control', kind: 'self', url: 'index.html', label: 'Reading the game page (index.html) again by script' });
+  PROBES.push({ n: 14, group: 'Control', kind: 'folder', url: './', label: 'Opening the folder address (…/SQL-GAME/) by script' });
+  PROBES.push({ n: 15, group: 'Control', kind: 'missing', url: 'wl-missing.json', label: 'Asking for a file that does not exist (the right answer is "missing")' });
+  PROBES.push({ n: 16, group: 'Inside the page', kind: 'blobworker', local: true, label: 'A background helper made inside the page (Blob worker)' });
+  PROBES.push({ n: 17, group: 'Inside the page', kind: 'inlinewasm', local: true, label: 'WebAssembly built into the page' });
+  PROBES.push({ n: 18, group: 'Inside the page', kind: 'gzip', local: true, label: 'Unzipping data inside the page (gzip)' });
+  PROBES.push({ n: 19, group: 'Storage', kind: 'sw', local: true, label: 'An offline helper (service worker)' });
+  PROBES.push({ n: 20, group: 'Storage', kind: 'cache', local: true, label: 'An offline file store (Cache Storage)' });
+  PROBES.push({ n: 21, group: 'Storage', kind: 'idb', local: true, label: 'Saving game data on this computer (IndexedDB, 1 MB)' });
+  PROBES.push({ n: 22, group: 'Storage', kind: 'ls', local: true, label: 'Saving game data on this computer (localStorage)' });
+  PROBES.push({ n: 23, group: 'Storage', kind: 'persist', local: true, label: 'Asking the browser to keep saved data (persistent storage)' });
+  PROBES.push({ n: 24, group: 'Clipboard', kind: 'clip', local: true, label: 'Copying to the clipboard (press "Copy result code")' });
+  PROBES.push({ n: 25, group: 'Platform', kind: 'hebcal', local: true, label: 'Hebrew calendar built into the browser' });
+  PROBES.push({ n: 26, group: 'Platform', kind: 'audio', local: true, label: 'Sound (Web Audio)' });
+  ['json', 'mjs', 'wasm'].forEach(function (k) { PROBES.push({ n: PROBES.length + 1, group: 'Folder index.html.d/', kind: k, url: 'index.html.d/wl-probe.' + k, label: 'Loading ' + LABELS[k] + ' from the folder index.html.d/' }); });
+
+  var R = {};        // probe number -> letter
+  var WHY = {};      // probe number -> short detail
+  var X = { ls: 'x', ed: 'x', fontAuto: 'x', fontManual: 'x', dl: 'x' };
+  var P = {};        // profile
+  var VIA = 'H';
+  var done = false;
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function timeout(p, ms) { return Promise.race([p, sleep(ms).then(function () { return 'T'; })]); }
+  function isLocalHost() { return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname); }
+  function abs(u) { return new URL(u, location.href).href; }
+  function dynImport(u) { return new Function('u', 'return import(u)')(u); } // a parse error here cannot break the game
+
+  // Fetch a file. Returns { letter } when the answer is already known, else { res }.
+  async function getFile(url, noStore) {
+    var res;
+    try { res = await fetch(url, noStore ? { cache: 'no-store' } : {}); }
+    catch (e) { return { letter: 'B', why: 'network error' }; }
+    try {
+      var h = new URL(res.url || abs(url)).host;
+      if (h !== location.host) return { letter: 'B', why: 'sent to ' + h };
+    } catch (e) {}
+    if (res.status === 404) {
+      var t = '';
+      try { t = await res.text(); } catch (e) {}
+      if (/github/i.test(res.headers.get('server') || '') || /github/i.test(t) || isLocalHost()) return { letter: 'M', why: '404 from the web server' };
+      return { letter: 'B', why: '404 page that is not GitHub\'s' };
+    }
+    if (!res.ok) return { letter: 'B', why: 'status ' + res.status };
+    return { res: res };
+  }
+  // First a fresh fetch (never from the browser's cache) with a content check: does the file get through now?
+  // Returns a result when it does not, or null when it does; then the probe loads it "the real way".
+  async function fresh(url, okBytes) {
+    var f = await getFile(url, true);
+    if (f.letter) return f;
+    try { if (okBytes(new Uint8Array(await f.res.arrayBuffer()))) return null; } catch (e) {}
+    return { letter: 'B', why: 'wrong content (a filter page?)' };
+  }
+  var NOT_THIS_WAY = { letter: 'U', why: 'the file arrives, but this way of loading it fails' };
+  function bytesHave(s) { return function (b) { var t = ''; try { t = new TextDecoder().decode(b); } catch (e) {} return t.indexOf(s) >= 0; }; }
+  function isPng32(b) { return b.length > 24 && b[1] === 80 && b[2] === 78 && b[3] === 71 && b[19] === 3 && b[23] === 2; }
+  function isWasm(b) { return b.length > 8 && b[0] === 0 && b[1] === 97 && b[2] === 115 && b[3] === 109; }
+
+  async function runWasm(bytes) {
+    var r = await WebAssembly.instantiate(bytes, {});
+    return r.instance.exports.answer() === 42;
+  }
+  function workerSays(url) {
+    return new Promise(function (resolve) {
+      var w;
+      try { w = new Worker(url); } catch (e) { resolve(false); return; }
+      w.onmessage = function (e) { resolve(e.data === TOKEN); w.terminate(); };
+      w.onerror = function (e) { if (e && e.preventDefault) e.preventDefault(); resolve(false); w.terminate(); };
+    });
+  }
+
+  var FILE_PROBE = {
+    json: async function (p) {
+      var f = await getFile(p.url, true); if (f.letter) return f;
+      try { var o = JSON.parse(await f.res.text()); return { letter: o && o.probe === TOKEN ? 'O' : 'B', why: o && o.probe === TOKEN ? '' : 'wrong content' }; }
+      catch (e) { return { letter: 'B', why: 'not JSON (a filter page?)' }; }
+    },
+    mjs: async function (p) {
+      var pre = await fresh(p.url, bytesHave(TOKEN)); if (pre) return pre;
+      try { var m = await dynImport(abs(p.url)); if (m && m.token === TOKEN) return { letter: 'O' }; } catch (e) {}
+      return NOT_THIS_WAY;
+    },
+    css: async function (p) {
+      var pre = await fresh(p.url, bytesHave('7f3a')); if (pre) return pre;
+      var id = p.sub ? 'wl-css-sub' : 'wl-css';
+      var probe = document.getElementById(id);
+      if (!probe) { probe = document.createElement('div'); probe.id = id; probe.style.display = 'none'; document.body.appendChild(probe); }
+      var link = document.createElement('link'); link.rel = 'stylesheet'; link.href = p.url;
+      await new Promise(function (r) { link.onload = r; link.onerror = r; document.head.appendChild(link); setTimeout(r, TIMEOUT - 500); });
+      var v = getComputedStyle(probe).getPropertyValue('--wl-probe').trim();
+      link.remove();
+      if (v === '7f3a') return { letter: 'O' };
+      return NOT_THIS_WAY;
+    },
+    png: async function (p) {
+      var pre = await fresh(p.url, isPng32); if (pre) return pre;
+      var ok = await new Promise(function (r) {
+        var im = new Image();
+        im.onload = function () { r(im.naturalWidth === 3 && im.naturalHeight === 2); };
+        im.onerror = function () { r(false); };
+        im.src = p.url;
+      });
+      if (ok) return { letter: 'O' };
+      return NOT_THIS_WAY;
+    },
+    wasm: async function (p) {
+      var f = await getFile(p.url, true); if (f.letter) return f;
+      var b;
+      try { b = new Uint8Array(await f.res.arrayBuffer()); } catch (e) { return { letter: 'B', why: 'download broke off' }; }
+      if (!isWasm(b)) return { letter: 'B', why: 'wrong content (a filter page?)' };
+      try { return { letter: (await runWasm(b)) ? 'O' : 'B' }; } catch (e) { return { letter: 'U', why: 'WebAssembly refused: ' + e.message }; }
+    },
+    worker: async function (p) {
+      var pre = await fresh(p.url, bytesHave(TOKEN)); if (pre) return pre;
+      if (typeof Worker === 'undefined') return { letter: 'U' };
+      if (await workerSays(p.url)) return { letter: 'O' };
+      return NOT_THIS_WAY;
+    },
+    self: async function (p) {
+      var f = await getFile(p.url, true); if (f.letter) return f;
+      var t = await f.res.text();
+      var hd = function (k) { return f.res.headers.get(k) || ''; };
+      P.cacheControl = hd('cache-control'); P.etag = hd('etag'); P.encoding = hd('content-encoding'); P.serverDate = hd('date'); P.server = hd('server');
+      P.indexBytes = t.length;
+      return t.indexOf('SQLGWhitelistTest') >= 0 ? { letter: 'O' } : { letter: 'B', why: 'wrong content' };
+    },
+    folder: async function (p) {
+      var f = await getFile(p.url, true); if (f.letter) return f;
+      var t = await f.res.text();
+      return t.indexOf('SQLGWhitelistTest') >= 0 ? { letter: 'O' } : { letter: 'B', why: 'not the game page' };
+    },
+    missing: async function (p) {
+      var f = await getFile(p.url, true); if (f.letter) return f;
+      return { letter: 'O', why: 'a file came back for a name that does not exist' };
+    },
+  };
+
+  var LOCAL_PROBE = {
+    blobworker: async function () {
+      if (typeof Worker === 'undefined' || typeof Blob === 'undefined') return { letter: 'U' };
+      var u = URL.createObjectURL(new Blob(["postMessage('" + TOKEN + "')"], { type: 'text/javascript' }));
+      var ok = await workerSays(u); URL.revokeObjectURL(u);
+      return { letter: ok ? 'O' : 'B' };
+    },
+    inlinewasm: async function () {
+      if (typeof WebAssembly === 'undefined') return { letter: 'U' };
+      try { return { letter: (await runWasm(new Uint8Array(WASM))) ? 'O' : 'B' }; } catch (e) { return { letter: 'B', why: e.message }; }
+    },
+    gzip: async function () {
+      if (typeof DecompressionStream === 'undefined') return { letter: 'U', why: 'DecompressionStream missing' };
+      var bin = atob(GZ_B64), b = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+      var t = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      return { letter: t === GZ_TEXT ? 'O' : 'B' };
+    },
+    sw: async function () {
+      if (!('serviceWorker' in navigator)) return { letter: 'U', why: 'not available here' };
+      var reg;
+      try { reg = await navigator.serviceWorker.register('wl-sw.js', { scope: './' }); }
+      catch (e) { var f = await fresh('wl-sw.js', bytesHave('addEventListener')); return f || { letter: 'U', why: 'registration refused: ' + e.message }; }
+      var ok = await new Promise(function (resolve) {
+        var w = reg.installing || reg.waiting || reg.active;
+        if (!w) { resolve(false); return; }
+        if (w.state === 'activated') { resolve(true); return; }
+        w.addEventListener('statechange', function () { if (w.state === 'activated') resolve(true); if (w.state === 'redundant') resolve(false); });
+      });
+      return { letter: ok ? 'O' : 'B' };
+    },
+    cache: async function () {
+      if (typeof caches === 'undefined') return { letter: 'U' };
+      var c = await caches.open('wl');
+      await c.put(new Request(abs('wl-cache-probe')), new Response(TOKEN));
+      var m = await c.match(abs('wl-cache-probe'));
+      var ok = m && (await m.text()) === TOKEN;
+      await caches.delete('wl');
+      return { letter: ok ? 'O' : 'B' };
+    },
+    idb: function () {
+      if (typeof indexedDB === 'undefined') return Promise.resolve({ letter: 'U' });
+      var big = new Array(1024 * 1024 + 1).join('x');
+      return new Promise(function (resolve) {
+        var rq;
+        try { rq = indexedDB.open('wl-test', 1); } catch (e) { resolve({ letter: 'U', why: e.message }); return; }
+        rq.onupgradeneeded = function () { rq.result.createObjectStore('s'); };
+        rq.onerror = function () { resolve({ letter: 'U', why: String(rq.error && rq.error.message) }); };
+        rq.onsuccess = function () {
+          var db = rq.result;
+          try {
+            var tx = db.transaction('s', 'readwrite');
+            tx.objectStore('s').put(big, 1);
+            tx.oncomplete = function () {
+              var g = db.transaction('s').objectStore('s').get(1);
+              g.onsuccess = function () { db.close(); resolve({ letter: g.result === big ? 'O' : 'B' }); };
+              g.onerror = function () { db.close(); resolve({ letter: 'B' }); };
+            };
+            tx.onerror = tx.onabort = function () { db.close(); resolve({ letter: 'U', why: 'write refused' }); };
+          } catch (e) { db.close(); resolve({ letter: 'U', why: e.message }); }
+        };
+      });
+    },
+    ls: async function () {
+      var ls;
+      try { ls = window.localStorage; ls.setItem('wl-test', TOKEN); } catch (e) { return { letter: 'U', why: 'refused' }; }
+      var ok = ls.getItem('wl-test') === TOKEN; ls.removeItem('wl-test');
+      // How much more fits (the game's own saves already use some of the room). Bucket: 0, 1, 2 or 4 million characters.
+      var mb = 0;
+      [1, 2, 4].forEach(function (n) {
+        if (mb !== n / 2 && n !== 1) return;
+        try { ls.setItem('wl-test-big', new Array(n * 1024 * 1024 + 1).join('x')); mb = n; } catch (e) {}
+        try { ls.removeItem('wl-test-big'); } catch (e) {}
+      });
+      X.ls = String(mb);
+      return { letter: ok ? 'O' : 'B' };
+    },
+    persist: async function () {
+      if (!navigator.storage || !navigator.storage.persist) return { letter: 'U', why: 'not available' };
+      var already = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+      var r = already || await navigator.storage.persist();
+      return { letter: r ? 'O' : 'U', why: r ? '' : 'the browser said no (it decides by itself)' };
+    },
+    hebcal: async function () {
+      try { return { letter: new Intl.DateTimeFormat('en-u-ca-hebrew').resolvedOptions().calendar === 'hebrew' ? 'O' : 'U' }; } catch (e) { return { letter: 'U' }; }
+    },
+    audio: async function () {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return { letter: 'U' };
+      var a = new AC(); try { await a.close(); } catch (e) {}
+      return { letter: 'O' };
+    },
+  };
+
+  async function runProbe(p) {
+    var fn = FILE_PROBE[p.kind] && p.url ? FILE_PROBE[p.kind] : LOCAL_PROBE[p.kind];
+    var r;
+    try { r = await timeout(Promise.resolve().then(function () { return fn(p); }), TIMEOUT); }
+    catch (e) { r = { letter: p.local ? 'U' : 'B', why: String(e && e.message || e) }; }
+    if (r === 'T') r = { letter: 'T', why: 'no answer in 8 seconds' };
+    R[p.n] = r.letter; WHY[p.n] = r.why || '';
+    render();
+  }
+
+  /* ---------- the computer's profile ---------- */
+  function browserInfo() {
+    var ua = navigator.userAgent || '', uad = navigator.userAgentData;
+    var br = 'O', major = 'x', os = 'X', name = 'unknown', osName = 'unknown';
+    if (uad && uad.brands && uad.brands.length) {
+      var pick = null, want = [['Microsoft Edge', 'E'], ['Google Chrome', 'C'], ['Opera', 'O'], ['Chromium', 'R']];
+      want.forEach(function (w) { if (pick) return; uad.brands.forEach(function (b) { if (!pick && b.brand === w[0]) pick = { b: b, c: w[1] }; }); });
+      if (pick) { br = pick.c; major = String(parseInt(pick.b.version, 10)); name = pick.b.brand; }
+    }
+    if (major === 'x') {
+      var m;
+      if ((m = ua.match(/Edg\/(\d+)/))) { br = 'E'; major = m[1]; name = 'Microsoft Edge'; }
+      else if ((m = ua.match(/Firefox\/(\d+)/))) { br = 'F'; major = m[1]; name = 'Firefox'; }
+      else if ((m = ua.match(/Chrome\/(\d+)/))) { br = 'C'; major = m[1]; name = 'Chrome'; }
+      else if ((m = ua.match(/Version\/(\d+).*Safari/))) { br = 'S'; major = m[1]; name = 'Safari'; }
+    }
+    var plat = (uad && uad.platform) || '';
+    if (/chrome ?os/i.test(plat) || /CrOS/.test(ua)) { os = 'K'; osName = 'Chrome OS'; }
+    else if (/windows/i.test(plat) || /Windows/.test(ua)) { os = 'W'; osName = 'Windows'; }
+    else if (/android/i.test(plat) || /Android/.test(ua)) { os = 'A'; osName = 'Android'; }
+    else if (/iPhone|iPad/.test(ua)) { os = 'I'; osName = 'iOS'; }
+    else if (/mac/i.test(plat) || /Mac OS X/.test(ua)) { os = 'M'; osName = 'macOS'; }
+    else if (/linux/i.test(plat) || /Linux/.test(ua)) { os = 'L'; osName = 'Linux'; }
+    return { br: br, major: major, os: os, name: name, osName: osName, ua: ua };
+  }
+  function speedTest() {
+    var rows = [];
+    for (var i = 0; i < 9000; i++) rows.push({ id: i, name: 'bochur' + i, shiur: i % 7, score: (i * 37) % 101, note: 'The quick brown fox jumps over the lazy dog ' + i });
+    var doc = JSON.stringify(rows);                       // about 1 MB
+    var times = [], sink = 0;
+    for (var k = 0; k < 3; k++) {
+      var t0 = performance.now();
+      sink += JSON.parse(doc).length;
+      var x = 1;
+      for (var j = 0; j < 2000000; j++) x = (x * 1103515245 + 12345) | 0;  // fixed arithmetic work
+      sink += x & 1;
+      times.push(performance.now() - t0);
+    }
+    P.speedSink = sink;
+    times.sort(function (a, b) { return a - b; });
+    var med = times[1];
+    return { ms: Math.round(med), docKB: Math.round(doc.length / 1024), score: Math.max(1, Math.round(2000 / Math.max(med, 1))) };
+  }
+  function hebrewFontCheck() {
+    // Automatic part of the font check (a hint only; the teacher's eye is the real answer): Hebrew letters
+    // must not draw as empty boxes (boxes all have one width, but shin is much wider than yod), and the
+    // vowel points must sit on the letters (no extra width). Measured on real page text, which makes the
+    // browser pick its Hebrew fallback font at once.
+    var host = document.createElement('div');
+    host.style.cssText = 'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;font:40px system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif';
+    (root || document.body).appendChild(host);
+    function w(t) { var sp = document.createElement('span'); sp.textContent = t; host.appendChild(sp); return sp.getBoundingClientRect().width; }
+    try {
+      var plain = w('שער'), pointed = w('שַׁעֲר');
+      var shin = w('ש'), yod = w('י');
+      P.fontPlain = Math.round(plain); P.fontPointed = Math.round(pointed);
+      return plain > 0 && shin - yod > 4 && Math.abs(plain - pointed) < 1 ? 'O' : 'B';
+    } catch (e) { return 'x'; }
+    finally { host.remove(); }
+  }
+
+  async function ed25519() {
+    try {
+      if (!window.crypto || !crypto.subtle) return 'U';
+      var k = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
+      var data = new TextEncoder().encode(TOKEN);
+      var sig = await crypto.subtle.sign({ name: 'Ed25519' }, k.privateKey, data);
+      return (await crypto.subtle.verify({ name: 'Ed25519' }, k.publicKey, sig, data)) ? 'O' : 'B';
+    } catch (e) { return 'U'; }
+  }
+  async function profile() {
+    var b = browserInfo();
+    P.browser = b;
+    P.screen = { w: screen.width, h: screen.height, iw: innerWidth, ih: innerHeight, dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100 };
+    P.mem = navigator.deviceMemory != null ? String(navigator.deviceMemory) : 'x';
+    P.cores = navigator.hardwareConcurrency ? String(navigator.hardwareConcurrency) : 'x';
+    try { var est = await navigator.storage.estimate(); P.quotaGB = Math.round(est.quota / 1e9); P.usageMB = Math.round(est.usage / 1e6 * 10) / 10; } catch (e) { P.quotaGB = 'x'; }
+    try { var nav = performance.getEntriesByType('navigation')[0]; if (nav) P.nav = { transfer: nav.transferSize, encoded: nav.encodedBodySize, decoded: nav.decodedBodySize }; } catch (e) {}
+    try { P.tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { P.tz = 'unknown'; }
+    P.clock = new Date().toString();
+    P.secure = !!window.isSecureContext;
+  }
+  function compressed() {
+    if (/gzip|br|deflate|zstd/i.test(P.encoding || '')) return 'Y';
+    var n = P.nav;
+    if (n && n.encoded > 0 && n.decoded > 0) return n.encoded < n.decoded ? 'Y' : 'N';
+    return 'x';
+  }
+  function maxAge() { var m = /max-age=(\d+)/.exec(P.cacheControl || ''); return m ? m[1] : 'x'; }
+  function clockSkew() {
+    if (!P.serverDate) return 'x';
+    var d = Date.parse(P.serverDate); if (isNaN(d)) return 'x';
+    var mins = Math.round((P.clientAtFetch || Date.now()) - d) / 60000;
+    mins = Math.round(mins);
+    return mins < 0 ? 'm' + (-mins) : String(mins);
+  }
+
+  /* ---------- the result code ---------- */
+  function letters(a, b) { var s = ''; for (var i = a; i <= b; i++) s += R[i] || 'N'; return s; }
+  function check(body) {
+    var sum = 0;
+    for (var i = 0; i < body.length; i++) sum += body.charCodeAt(i) * (i + 1);
+    var c = (sum % 1296).toString(36).toUpperCase();
+    return c.length < 2 ? '0' + c : c;
+  }
+  function code() {
+    var b = P.browser || { os: 'X', br: 'O', major: 'x' }, s = P.screen || { w: 0, h: 0, dpr: 1 };
+    var body = ['WL1', VIA, letters(1, 6), letters(7, 12), letters(13, 15), letters(16, 18), letters(19, 24), letters(25, 26), letters(27, 29),
+      b.os + b.br + b.major, s.w + 'x' + s.h + 'x' + s.dpr, 'M' + (P.mem || 'x'), 'P' + (P.cores || 'x'), 'Q' + (P.quotaGB == null ? 'x' : P.quotaGB),
+      'S' + (P.speed ? P.speed.score : 'x'), 'Z' + compressed(), 'A' + maxAge(),
+      // additions to the 3.4 format (the build plan's M0.1 list): localStorage room, Ed25519, clock, Hebrew font, download
+      'L' + X.ls, 'E' + X.ed, 'C' + clockSkew(), 'F' + X.fontAuto + X.fontManual, 'D' + X.dl].join('-');
+    return body + '-' + check(body);
+  }
+  function verdict() {
+    var all = function (list) { return list.every(function (n) { return R[n] === 'O'; }); };
+    if (!done) return { cls: 'run', text: 'Testing… please wait about 15 seconds.' };
+    var v;
+    if (all([1, 2, 5, 6, 7, 8, 11, 12])) v = { cls: 'good', text: 'Plan A will work: the game can load its parts separately.' };
+    else if (all([27, 28, 29])) v = { cls: 'good', text: 'Plan A-prime will work (parts in the index.html.d folder).' };
+    else v = { cls: 'mid', text: 'Only the one page loads. We will use Plan B, the single-file game.' };
+    if (!all([16, 17, 18])) v.warn = 'Warning: this browser cannot run the single-file game\'s helpers.';
+    return v;
+  }
+
+  /* ---------- the page ---------- */
+  var CSS = [
+    '#wl{font:18px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#111;background:#fff;max-width:960px;margin:0 auto;padding:16px}',
+    'html,body{background:#fff!important;color:#111!important;margin:0}',
+    '#wl h1{font-size:28px;margin:8px 0 4px}#wl h2{font-size:21px;margin:22px 0 6px}',
+    '#wl .verdict{font-size:22px;font-weight:700;padding:12px 14px;border:3px solid #111;border-radius:8px;margin:12px 0}',
+    '#wl .verdict.good{background:#dff5df}#wl .verdict.mid{background:#fff3c4}#wl .verdict.run{background:#eef}',
+    '#wl .warn{color:#a00;font-weight:700}',
+    '#wl .code{font:700 20px/1.4 ui-monospace,Consolas,"Courier New",monospace;word-break:break-all;background:#f4f4f4;border:2px solid #111;padding:10px;border-radius:6px;user-select:all}',
+    '#wl button{font:inherit;font-weight:700;padding:8px 16px;margin:6px 8px 6px 0;border:2px solid #111;border-radius:6px;background:#ffe27a;color:#111;cursor:pointer}',
+    '#wl button.on{background:#111;color:#fff}',
+    '#wl table{border-collapse:collapse;width:100%}#wl td{border-bottom:1px solid #ccc;padding:5px 6px;vertical-align:top}',
+    '#wl td.l{font-weight:700;white-space:nowrap}#wl .O{color:#060}#wl .B,#wl .T{color:#a00}#wl .M,#wl .U,#wl .N{color:#555}',
+    '#wl .heb{font-size:34px;direction:rtl;text-align:right;margin:6px 0}#wl .muted{color:#555;font-size:16px}',
+  ].join('\n');
+  function word(p, l) {
+    if (p.n === 15) return { M: 'works: the request reached GitHub', O: 'unexpected: something came back', B: 'blocked: the school filter answered instead', T: 'timed out', N: 'not run yet' }[l] || l;
+    if (p.n === 24) return { O: 'works', U: 'did not work: press Ctrl+C instead', N: 'not tried yet: press "Copy result code"' }[l] || l;
+    if (p.local) return { O: 'works', B: 'does not work', U: 'not supported or refused', T: 'timed out', N: 'not run yet' }[l] || l;
+    return { O: 'works', B: 'blocked by the school filter', M: 'missing on the server (our mistake, not the filter)', U: 'the file arrives, but the browser will not use it', T: 'timed out', N: 'not run yet' }[l] || l;
+  }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  var root;
+  function render() {
+    if (!root) return;
+    var v = verdict(), b = P.browser, s = P.screen;
+    var rows = '', group = '';
+    PROBES.forEach(function (p) {
+      if (p.group !== group) { group = p.group; rows += '<tr><td colspan="3"><b>' + esc(group) + '</b></td></tr>'; }
+      var l = R[p.n] || 'N';
+      rows += '<tr><td class="muted">' + p.n + '</td><td>' + esc(p.label) + ': <b class="' + l + '">' + esc(word(p, l)) + '</b>' + (WHY[p.n] ? ' <span class="muted">(' + esc(WHY[p.n]) + ')</span>' : '') + '</td><td class="l ' + l + '">' + l + '</td></tr>';
+    });
+    var prof = !b ? '' : [
+      ['Browser', b.name + ' ' + b.major], ['System', b.osName],
+      ['Screen', s.w + ' × ' + s.h + ' (window ' + s.iw + ' × ' + s.ih + ', pixel ratio ' + s.dpr + ')'],
+      ['Memory', P.mem === 'x' ? 'unknown' : P.mem + ' GB (rounded by the browser)'], ['Processor cores', P.cores],
+      ['Storage the game may use', P.quotaGB === 'x' ? 'unknown' : P.quotaGB + ' GB (now used: ' + P.usageMB + ' MB)'],
+      ['Room left in localStorage', X.ls === 'x' ? 'unknown' : (X.ls === '0' ? 'less than 1' : 'at least ' + X.ls) + ' million characters'],
+      ['Speed score', P.speed ? P.speed.score + ' (one round took ' + P.speed.ms + ' ms; bigger is faster)' : '…'],
+      ['Page arrives compressed', { Y: 'yes', N: 'no', x: 'unknown' }[compressed()] + (P.nav ? ' (' + P.nav.transfer + ' bytes over the network, ' + P.nav.decoded + ' bytes unpacked)' : '')],
+      ['Cache headers', (P.cacheControl || '—') + (P.etag ? ' · etag ' + P.etag : '') + (P.encoding ? ' · ' + P.encoding : '')],
+      ['Digital signatures (Ed25519)', { O: 'work', B: 'do not work', U: 'not supported', x: '…' }[X.ed]],
+      ['Time zone and clock', P.tz + ' · ' + P.clock + (clockSkew() !== 'x' ? ' · differs from the server by ' + clockSkew().replace('m', '−') + ' min' : '')],
+      ['Secure page (https)', P.secure ? 'yes' : 'no'],
+    ].map(function (r) { return '<tr><td class="l">' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>'; }).join('');
+    var how = { H: 'index.html#wltest', Q: 'index.html?wltest', X: 'whitelist-test.html' }[VIA];
+    root.innerHTML =
+      '<h1>Whitelist test</h1><div class="muted">Opened as <b>' + esc(how) + '</b>. This page only tests; it does not change the game or anyone\'s saved progress.</div>' +
+      '<div class="verdict ' + v.cls + '">' + esc(v.text) + (v.warn ? '<div class="warn">' + esc(v.warn) + '</div>' : '') + '</div>' +
+      '<h2>1. Hebrew letters</h2><div class="heb" lang="he">שַׁעֲרֵי סֵדֶר — בס״ד</div>' +
+      '<div>Do the Hebrew letters and vowel points look right?' +
+      ' <button data-a="font" data-v="Y" class="' + (X.fontManual === 'Y' ? 'on' : '') + '">Yes</button><button data-a="font" data-v="N" class="' + (X.fontManual === 'N' ? 'on' : '') + '">No</button></div>' +
+      '<h2>2. Download</h2><div><button data-a="download">Try a file download</button> <span class="muted">(saves a small file called ' + DATA_FILE + ')</span></div>' +
+      '<div>Did the file appear in Downloads? <button data-a="dl" data-v="Y" class="' + (X.dl === 'Y' ? 'on' : '') + '">Yes</button><button data-a="dl" data-v="N" class="' + (X.dl === 'N' ? 'on' : '') + '">No</button></div>' +
+      '<h2>3. Result code</h2><div class="muted">Answer 1 and 2 first, then copy the code and send it back.</div>' +
+      '<div class="code" id="wl-code">' + esc(code()) + '</div>' +
+      '<div><button data-a="copy"' + (done ? '' : ' disabled') + '>Copy result code</button> <span id="wl-copy-msg" class="muted"></span></div>' +
+      '<h2>What was tested</h2><table>' + rows + '</table>' +
+      '<h2>This computer</h2><table>' + prof + '</table>' +
+      '<p class="muted">To play the game, open <a href="index.html">index.html</a> without the test word.</p>';
+  }
+  function selectCode() {
+    var el = document.getElementById('wl-code'); if (!el) return;
+    try { var r = document.createRange(); r.selectNodeContents(el); var s = getSelection(); s.removeAllRanges(); s.addRange(r); } catch (e) {}
+  }
+  async function copyCode() {
+    var ok = false;
+    var before = R[24]; R[24] = 'O';
+    try { if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(code()); ok = true; } } catch (e) {}
+    if (!ok) { R[24] = before === 'O' ? 'O' : 'U'; }
+    render(); selectCode();
+    var old = false;   // the older way of copying; probe 24 still reports the new way (writeText)
+    if (!ok) { try { old = document.execCommand('copy'); } catch (e) {} }
+    var m = document.getElementById('wl-copy-msg');
+    if (m) m.textContent = ok || old ? 'Copied. Paste it into your message.' : 'Copying is blocked here. The code is selected: press Ctrl+C.';
+  }
+  function download() {
+    try {
+      var csv = 'probe,result\n' + PROBES.map(function (p) { return p.n + ',' + (R[p.n] || 'N'); }).join('\n') + '\ncode,' + code() + '\n';
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = DATA_FILE; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    } catch (e) { X.dl = 'N'; render(); }
+  }
+  function onClick(e) {
+    var t = e.target.closest ? e.target.closest('button') : null; if (!t) return;
+    var a = t.getAttribute('data-a'), v = t.getAttribute('data-v');
+    if (a === 'font') { X.fontManual = v; render(); }
+    else if (a === 'dl') { X.dl = v; render(); }
+    else if (a === 'download') download();
+    else if (a === 'copy') copyCode();
+  }
+
+  async function cleanUp() {
+    try { if (navigator.serviceWorker) { var regs = await navigator.serviceWorker.getRegistrations(); for (var i = 0; i < regs.length; i++) { var u = (regs[i].active || regs[i].installing || regs[i].waiting || {}).scriptURL || ''; if (/\/wl-sw\.js$/.test(u)) await regs[i].unregister(); } } } catch (e) {}
+    try { if (typeof caches !== 'undefined') await caches.delete('wl'); } catch (e) {}
+    try { if (typeof indexedDB !== 'undefined') indexedDB.deleteDatabase('wl-test'); } catch (e) {}
+    try { localStorage.removeItem('wl-test'); localStorage.removeItem('wl-test-big'); } catch (e) {}
+    try { ['wl-css', 'wl-css-sub'].forEach(function (id) { var el = document.getElementById(id); if (el) el.remove(); }); } catch (e) {}
+  }
+
+  async function start(via) {
+    VIA = via || viaFlag() || 'H';
+    // Take over the page: the game's own styles and start-up message go; nothing is loaded from outside.
+    try { Array.prototype.slice.call(document.querySelectorAll('head style, head link[rel="stylesheet"]')).forEach(function (n) { n.remove(); }); } catch (e) {}
+    document.title = 'Whitelist test';
+    var st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+    document.body.innerHTML = '<div id="wl"></div>';
+    root = document.getElementById('wl');
+    root.addEventListener('click', onClick);
+    await profile();
+    render();
+    var files = PROBES.filter(function (p) { return p.url; });
+    P.clientAtFetch = Date.now();
+    await Promise.all(files.map(runProbe));
+    var byKind = function (k) { return PROBES.filter(function (p) { return p.kind === k && !p.url; })[0]; };
+    await Promise.all(['blobworker', 'inlinewasm', 'gzip'].map(function (k) { return runProbe(byKind(k)); }));
+    for (var i = 0; i < 5; i++) await runProbe(byKind(['sw', 'cache', 'idb', 'ls', 'persist'][i]));
+    await runProbe(byKind('hebcal'));
+    await runProbe(byKind('audio'));
+    X.ed = await ed25519();
+    // The browser may still be loading its Hebrew fallback font on the first measurement: wait and retry.
+    try { if (document.fonts && document.fonts.ready) await timeout(document.fonts.ready, 2000); } catch (e) {}
+    for (var f = 0; f < 4; f++) { X.fontAuto = hebrewFontCheck(); if (X.fontAuto !== 'B') break; await sleep(400); }
+    await sleep(50);
+    P.speed = speedTest();
+    P.screen = { w: screen.width, h: screen.height, iw: innerWidth, ih: innerHeight, dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100 };
+    await cleanUp();
+    done = true;
+    render();
+  }
+
+  window.SQLGWhitelistTest = {
+    parseHash: parseHash,
+    wanted: function () { return !!viaFlag(); },
+    start: function (via) { var go = function () { start(via); }; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go(); },
+    code: function () { return code(); },
+    check: check,
+  };
+})();
+
+</script>
+<script>window.SQLGWhitelistTest.start('X');</script>
+</body>
+</html>
