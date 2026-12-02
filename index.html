@@ -2,6 +2,61 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- SS-PILOT-LOADER begin -->
+<script>
+/* Pilot entry for the new game. Open index.html?new and this page shows the new game instead of
+   the SQL game. Without ?new in the address this script returns on its first lines and does nothing.
+   How it works: it stops the SQL game from starting (the rest of the page is turned into plain text
+   that never runs), fetches pilot/game.json (the new game, wrapped in JSON), and writes the new game
+   into this same page. If anything goes wrong, the student sees a short message with two links. */
+(function () {
+  var q;
+  try { q = new URLSearchParams(location.search); } catch (e) { return; }
+  if (!q.has('new')) return;
+
+  window.__SS_PILOT = { v: 1 };
+
+  /* Seconds to wait for the file. ?pilot_timeout=1 is only for testing; the real wait is 20. */
+  var wait = 20;
+  var t = Number(q.get('pilot_timeout'));
+  if (t > 0 && t < 20) wait = t;
+
+  /* A plain full-screen line, then <plaintext>: it has no end tag, so everything after it
+     (the SQL game's styles and scripts) is read as hidden text and never runs. */
+  var box = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483647;background:#fff;color:#222;' +
+    'font:18px Georgia,serif;padding:24px;overflow:auto';
+  document.write('<div id="ss-pilot-msg" style="' + box + '">Opening the new game. This can take a few seconds.</div>' +
+    '<plaintext style="display:none">');
+
+  function fail(why) {
+    var m = document.getElementById('ss-pilot-msg');
+    if (!m) { m = document.createElement('div'); m.style.cssText = box; (document.body || document.documentElement).appendChild(m); }
+    m.innerHTML = '<p>The new game did not open. Press Try again. If it still does not open, tell your teacher.</p>' +
+      '<p><a href="index.html?new">Try again</a> &nbsp;&middot;&nbsp; <a href="index.html">Go to the SQL game</a></p>';
+    try { console.error('pilot: ' + why); } catch (e) {}
+  }
+
+  function go() {
+    var ctl = null, timer = null;
+    try { ctl = new AbortController(); timer = setTimeout(function () { ctl.abort(); }, wait * 1000); } catch (e) {}
+    var opts = { cache: 'no-cache' };
+    if (ctl) opts.signal = ctl.signal;
+    fetch('pilot/game.json', opts)
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function (text) {
+        if (timer) clearTimeout(timer);
+        var j;
+        try { j = JSON.parse(text); } catch (e) { throw new Error('the answer is not JSON'); }
+        if (!j || typeof j.html !== 'string' || typeof j.length !== 'number' || j.html.length !== j.length) throw new Error('the file is damaged or incomplete');
+        document.open(); document.write(j.html); document.close();
+      })
+      .catch(function (e) { if (timer) clearTimeout(timer); fail(String(e && e.message || e)); });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
+})();
+</script>
+<!-- SS-PILOT-LOADER end -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SQL Seder · Lost in the Beis Medrash</title>
 <meta name="description" content="A yeshiva-themed SQL game and tutor: 61 levels from your first SELECT to recursive queries, with a choose-your-own-ending story.">
