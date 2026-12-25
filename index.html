@@ -16,7 +16,9 @@
 
   window.__SS_PILOT = { v: 1 };
 
-  /* Seconds to wait for the file. ?pilot_timeout=1 is only for testing; the real wait is 20. */
+  /* Seconds to wait while NOTHING arrives: a slow line that still brings the file is given its time (about
+     2 MB: on 2026-12-25 a line of 100 KB a second needed 28 seconds and was cut off at 20).
+     ?pilot_timeout=1 is only for testing; the real wait is 20. */
   var wait = 20;
   var t = Number(q.get('pilot_timeout'));
   if (t > 0 && t < 20) wait = t;
@@ -38,11 +40,25 @@
 
   function go() {
     var ctl = null, timer = null;
-    try { ctl = new AbortController(); timer = setTimeout(function () { ctl.abort(); }, wait * 1000); } catch (e) {}
+    try { ctl = new AbortController(); } catch (e) {}
+    function still() { if (timer) clearTimeout(timer); if (ctl) timer = setTimeout(function () { ctl.abort(); }, wait * 1000); }
+    /* The text of the answer; every piece that arrives starts the wait again. */
+    function read(r) {
+      if (!r.body || !r.body.getReader || typeof TextDecoder === 'undefined') { if (timer) clearTimeout(timer); return r.text(); }
+      var from = r.body.getReader(), dec = new TextDecoder(), out = [];
+      function next() {
+        return from.read().then(function (p) {
+          if (p.done) { out.push(dec.decode()); return out.join(''); }
+          still(); out.push(dec.decode(p.value, { stream: true })); return next();
+        });
+      }
+      return next();
+    }
+    still();
     var opts = { cache: 'no-cache' };
     if (ctl) opts.signal = ctl.signal;
     fetch('pilot/game.json', opts)
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return read(r); })
       .then(function (text) {
         if (timer) clearTimeout(timer);
         var j;
