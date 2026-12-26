@@ -4,15 +4,18 @@
 <meta charset="utf-8">
 <!-- SS-PILOT-LOADER begin -->
 <script>
-/* Pilot entry for the new game. Open index.html?new and this page shows the new game instead of
-   the SQL game. Without ?new in the address this script returns on its first lines and does nothing.
+/* Pilot entry for the new game. An address ending of the table below opens that build in this page
+   instead of the SQL game; with none of them this script returns on its first lines and does nothing.
    How it works: it stops the SQL game from starting (the rest of the page is turned into plain text
-   that never runs), fetches pilot/game.json (the new game, wrapped in JSON), and writes the new game
+   that never runs), fetches the build's game.json (the new game, wrapped in JSON), and writes the new game
    into this same page. If anything goes wrong, the student sees a short message with two links. */
 (function () {
-  var q;
+  /* ending: the build. The game reads &teacher, #t and #word itself. */
+  var builds = { 'new': 'pilot/game.json' };
+  var q, k, way;
   try { q = new URLSearchParams(location.search); } catch (e) { return; }
-  if (!q.has('new')) return;
+  for (k in builds) if (!way && q.has(k)) way = k;
+  if (!way) return;
 
   window.__SS_PILOT = { v: 1 };
 
@@ -34,7 +37,9 @@
     var m = document.getElementById('ss-pilot-msg');
     if (!m) { m = document.createElement('div'); m.style.cssText = box; (document.body || document.documentElement).appendChild(m); }
     m.innerHTML = '<p>The new game did not open. Press Try again. If it still does not open, tell your teacher.</p>' +
-      '<p><a href="index.html?new">Try again</a> &nbsp;&middot;&nbsp; <a href="index.html">Go to the SQL game</a></p>';
+      '<p><a href="index.html?' + way + '">Try again</a> &nbsp;&middot;&nbsp; <a href="index.html">Go to the SQL game</a></p>';
+    /* with a #word the link alone loads nothing */
+    m.querySelector('a').onclick = function () { if (location.hash) { location.reload(); return false; } };
     try { console.error('pilot: ' + why); } catch (e) {}
   }
 
@@ -57,7 +62,7 @@
     still();
     var opts = { cache: 'no-cache' };
     if (ctl) opts.signal = ctl.signal;
-    fetch('pilot/game.json', opts)
+    fetch(builds[way], opts)
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return read(r); })
       .then(function (text) {
         if (timer) clearTimeout(timer);
