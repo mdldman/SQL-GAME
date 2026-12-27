@@ -11,7 +11,7 @@
    into this same page. If anything goes wrong, the student sees a short message with two links. */
 (function () {
   /* ending: the build. The game reads &teacher, #t and #word itself. */
-  var builds = { 'new': 'pilot/game.json' };
+  var builds = { 'new': 'pilot/game.json', 'logintest': 'pilot/logintest.json' };
   var q, k, way;
   try { q = new URLSearchParams(location.search); } catch (e) { return; }
   for (k in builds) if (!way && q.has(k)) way = k;
